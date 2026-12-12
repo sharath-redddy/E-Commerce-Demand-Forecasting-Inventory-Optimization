@@ -80,28 +80,14 @@ Tableau Executive Dashboard
 ## Repository Structure
 
 ```text
-E-Commerce-Demand-Forecasting-Inventory-Optimization/
-│
-├── data/
-│   ├── ecommerce_data.db
-│   ├── final_dashboard_data.csv
-│   └── predicted_inventory_forecast.csv
-│
-├── scripts/
-│   ├── generate_data.py
-│   └── forecast_inventory.py
-│
-├── dashboard/
-│   └── E-Commerce Demand Forecasting.twb
-│
-├── images/
-│   └── dashboard_overview.png
-│
-├── README.md
-├── requirements.txt
-└── .gitignore
+Data/                 SQLite database and generated CSV exports
+Scripts/              Data generator and forecasting engine
+Dashboard/            Tableau workbook
+Images/               Dashboard screenshot (previous run)
+tests/                Regression tests
+run_pipeline.py       End-to-end pipeline runner
+requirements.txt      Python dependencies
 ```
-
 
 ## Dataset Summary
 
@@ -159,7 +145,7 @@ For every product, the forecasting pipeline:
 2. Creates training and testing periods.
 3. Trains a Facebook Prophet model.
 4. Produces a 12-week forward forecast.
-5. Calculates Mean Absolute Error (MAE).
+5. Calculates MAE, MAPE, RMSE and WAPE on a 12-week holdout, compares against a four-week historical mean baseline, then refits on all complete historical weeks.
 6. Saves results to the SQLite forecast output table.
 
 ### Inventory Optimization Metrics
@@ -176,8 +162,8 @@ The pipeline calculates:
 
 | Status | Business Meaning |
 |---|---|
-| 🟢 Healthy | Current stock is sufficient relative to the reorder threshold |
-| 🟠 Warning | Current stock is approaching the risk zone |
+| 🟢 Healthy | Current stock is at least 1.5 times the reorder point |
+| 🟠 Warning | Current stock is at least the reorder point but below 1.5 times the reorder point |
 | 🔴 Critical | Current stock is below the reorder point and requires immediate attention |
 
 ---
@@ -214,7 +200,7 @@ The Tableau dashboard is designed for retail managers, demand planners, and supp
 
 ---
 
-## Key Results
+## Previous dashboard results (before pipeline correction)
 
 | Metric | Result |
 |---|---:|
@@ -226,6 +212,8 @@ The Tableau dashboard is designed for retail managers, demand planners, and supp
 | Critical Products Identified | 1 |
 
 ---
+
+These figures are historical snapshot values, not validated results of the corrected pipeline. Regenerate the exports and refresh Tableau before using updated metrics. Revenue and profit are synthetic sales value and gross margin; currency is a presentation assumption, not a real financial result.
 
 ## Business Value
 
@@ -283,82 +271,33 @@ If `requirements.txt` has not yet been created, install the required packages wi
 pip install pandas numpy prophet scikit-learn
 ```
 
-### 4. Generate the Retail Database
+### 4. Run the complete pipeline
+
+From the repository root:
 
 ```bash
-python scripts/generate_data.py
+python run_pipeline.py
+python -m pytest -q
 ```
 
-This creates:
+The runner regenerates the seeded synthetic database, computes weekly sales, trains and evaluates models, refits them and exports:
 
-```text
-data/ecommerce_data.db
-```
+- `Data/ecommerce_data.db`
+- `Data/predicted_inventory_forecast.csv`
+- `Data/final_dashboard_data.csv`
+- `Data/model_evaluation.csv`
 
-and populates the database with customer, product, sales transaction, and inventory data.
+Open `Dashboard/E-Commerce Demand Forecasting.twb` in Tableau and reconnect its data source to the regenerated `Data/final_dashboard_data.csv`. Verify forecast dates, KPI aggregation and inventory risk counts before updating the screenshot. Inventory measures repeat across product-week rows: use one value per product, not a sum across weeks.
 
-> If `generate_data.py` writes the database to the project root in your current version, move the created `ecommerce_data.db` file into the `data/` folder after execution.
+### Methodology and limitations
 
-### 5. Run Demand Forecasting and Inventory Optimization
-
-```bash
-python scripts/forecast_inventory.py
-```
-
-This process:
-
-- Reads sales and inventory data from SQLite.
-- Aggregates weekly product demand.
-- Runs Prophet forecasting for each eligible product.
-- Generates 12-week demand forecasts.
-- Calculates safety stock and reorder point.
-- Writes results to the `predicted_inventory_forecast` table.
-
-### 6. Export Dashboard Data
-
-Open `ecommerce_data.db` in DB Browser for SQLite or another SQLite client.
-
-Export the `predicted_inventory_forecast` table as:
-
-```text
-data/final_dashboard_data.xlsx
-```
-
-### 7. Open the Tableau Dashboard
-
-Open:
-
-```text
-dashboard/E-Commerce Demand Forecasting.twb
-```
-
-If Tableau requests a data source, reconnect it to:
-
-```text
-data/final_dashboard_data.xlsx
-```
-
-The dashboard will populate with the latest forecast and inventory results.
-
----
-
-## How the Project Works in Practice
-
-```text
-generate_data.py
-        ↓
-ecommerce_data.db
-        ↓
-forecast_inventory.py
-        ↓
-predicted_inventory_forecast output table
-        ↓
-final_dashboard_data.xlsx
-        ↓
-Tableau dashboard
-```
-
----
+- Weekly buckets begin Monday. Partial boundary weeks are excluded from model training; missing complete weeks are represented as zero observed sales. Zero sales during stockouts do not necessarily mean zero true demand.
+- Prophet uses yearly seasonality; weekly seasonality is not identifiable from one observation per week. The final forecast starts after the raw observation cutoff.
+- Holdout evaluation uses the last 12 complete historical weeks. Baseline predictions are the mean of the preceding four training weeks. MAPE excludes zero actuals; WAPE is undefined if total actual demand is zero.
+- Safety stock uses historical weekly variability converted to an approximate daily standard deviation under independent daily demand and fixed lead time assumptions. Reorder point uses prorated future weekly demand over supplier lead time plus safety stock. The first forecast week begins on the next Monday; this planning approximation omits any intervening partial week.
+- Warning threshold is a configurable business convention (1.5 times reorder point), not a statistically validated threshold.
+- Bulk orders remain in the source and model; robust outlier treatment and stockout-censored demand modelling require further investigation. Promotion flags are not model regressors; the source has no actual discount amount.
+- No real-world stockout reduction or cost savings have been demonstrated. This is a synthetic decision-support prototype, not a production replenishment system.
 
 ## Skills Demonstrated
 
@@ -381,8 +320,6 @@ Tableau dashboard
 ## Future Enhancements
 
 - Compare Prophet with XGBoost, LightGBM, or ARIMA forecasting models.
-- Add a fully automated Python export from SQLite to Excel or CSV.
-- Build a one-command pipeline runner.
 - Add model monitoring and automated retraining.
 - Add supplier-level lead-time analysis.
 - Integrate a cloud data warehouse such as BigQuery.
