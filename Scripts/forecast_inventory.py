@@ -141,7 +141,10 @@ def build_forecast_for_product(
     forecast_weeks: int = FORECAST_WEEKS,
     test_weeks: int = TEST_WEEKS,
 ) -> pd.DataFrame:
+    observation_end = product_df.attrs.get("observation_end")
     product_df = product_df.sort_values("ds").reset_index(drop=True)
+    if observation_end is not None:
+        product_df.attrs["observation_end"] = observation_end
     if len(product_df) < test_weeks + 4:
         raise ValueError(
             f"Product {product_df['product_id'].iloc[0]} has only {len(product_df)} weeks; need at least {test_weeks + 4} weeks"
@@ -162,9 +165,10 @@ def build_forecast_for_product(
 
     model = create_prophet_model()
     model.fit(product_df[["ds", "y"]])
-    full_future = model.make_future_dataframe(periods=forecast_weeks, freq="W-MON")
+    full_future = model.make_future_dataframe(periods=forecast_weeks + 1, freq="W-MON")
     forecast = model.predict(full_future)
-    forecast = forecast[["ds", "yhat"]].tail(forecast_weeks).copy()
+    cutoff = pd.Timestamp(product_df.attrs.get("observation_end", product_df["ds"].max() + pd.Timedelta(days=6)))
+    forecast = forecast.loc[forecast["ds"] > cutoff, ["ds", "yhat"]].head(forecast_weeks).copy()
     forecast["Forecasted_Demand"] = forecast["yhat"].clip(lower=0).round(2)
 
     inventory_metrics = compute_inventory_metrics(product_df["y"], inventory_row["lead_time_days"])
@@ -291,6 +295,7 @@ def main() -> None:
             logger.warning("No weekly data for product_id %s", product_id)
             continue
 
+        product_df.attrs["observation_end"] = end
         inventory_row = inventory[inventory["product_id"] == product_id]
         if inventory_row.empty:
             logger.warning("Missing inventory row for product_id %s", product_id)
@@ -320,7 +325,7 @@ def main() -> None:
     # Validate future dates before publishing.
     future = forecast_df[forecast_df["is_forecast"]]
     assert future.groupby("product_id").size().eq(FORECAST_WEEKS).all()
-    assert future["ds"].min() > forecast_df.loc[~forecast_df["is_forecast"], "ds"].max()
+    assert future["ds"].min() > end
     # Write results back to SQLite
     with sqlite3.connect(DB_PATH) as conn:
         write_forecast_to_db(conn, forecast_df)
