@@ -10,7 +10,7 @@ from sklearn.metrics import mean_absolute_error
 
 
 # Configuration
-DB_PATH = Path(__file__).resolve().parent / "ecommerce_data.db"
+DB_PATH = Path(__file__).resolve().parents[1] / "Data" / "ecommerce_data.db"
 FORECAST_WEEKS = 12
 TEST_WEEKS = 12
 TOP_N_PRODUCTS = None  # Set to None to process all products
@@ -41,7 +41,7 @@ WITH clean_sales AS (
 weekly AS (
   SELECT
     s.product_id,
-    date(s.date, 'weekday 1', '-7 days') AS week_start,
+    date(s.date, '-6 days', 'weekday 1') AS week_start,
     SUM(s.quantity) AS total_quantity_sold,
     SUM(s.quantity * p.unit_price) AS total_revenue,
     SUM(s.quantity * (p.unit_price - p.unit_cost)) AS total_profit,
@@ -104,12 +104,11 @@ def select_products(df: pd.DataFrame, top_n: int | None = TOP_N_PRODUCTS) -> lis
 
 def create_prophet_model() -> Prophet:
     model = Prophet(
-        weekly_seasonality=True,
+        weekly_seasonality=False,
         yearly_seasonality=True,
         daily_seasonality=False,
         seasonality_mode="additive",
     )
-    model.add_country_holidays(country_name="US")
     return model
 
 
@@ -159,14 +158,39 @@ def build_forecast_for_product(
     test_merged = test_df.merge(
         test_pred[["ds", "yhat"]], on="ds", how="left"
     )
-    mae, mape = compute_metrics(test_merged["y"], test_merged["yhat"])
+    mae, mape = compute_metrics(test_merged["y"], test_merged["yhat"].clip(lower=0))
 
+    model = create_prophet_model()
+    model.fit(product_df[["ds", "y"]])
     full_future = model.make_future_dataframe(periods=forecast_weeks, freq="W-MON")
     forecast = model.predict(full_future)
     forecast = forecast[["ds", "yhat"]].tail(forecast_weeks).copy()
     forecast["Forecasted_Demand"] = forecast["yhat"].clip(lower=0).round(2)
 
-    inventory_metrics = compute_inventory_metrics(train_df["y"], inventory_row["lead_time_days"])
+    inventory_metrics = compute_inventory_metrics(product_df["y"], inventory_row["lead_time_days"])
+    lead = int(inventory_row["lead_time_days"])
+    remaining = lead
+    lead_demand = 0.0
+    for weekly in forecast["Forecasted_Demand"]:
+        days = min(7, remaining)
+        lead_demand += weekly * days / 7
+        remaining -= days
+        if remaining == 0:
+            break
+    if remaining:
+        raise ValueError("Lead time exceeds forecast horizon")
+    inventory_metrics["reorder_point"] = lead_demand + inventory_metrics["safety_stock"]
+    baseline = np.full(len(test_df), train_df["y"].tail(4).mean())
+    actual = test_merged["y"].to_numpy()
+    pred = test_merged["yhat"].clip(lower=0).to_numpy()
+    absolute = np.abs(actual - pred)
+    denom = np.abs(actual).sum()
+    evaluation = {"rmse": float(np.sqrt(np.mean((actual-pred)**2))),
+                  "wape": float(100*absolute.sum()/denom) if denom else np.nan,
+                  "baseline_mae": float(np.mean(np.abs(actual-baseline))),
+                  "test_absolute_error": float(absolute.sum()),
+                  "test_actual_volume": float(denom),
+                  "test_count": len(actual)}
 
     history_rows = product_df.copy()
     history_rows["Forecasted_Demand"] = np.nan
@@ -204,7 +228,15 @@ def build_forecast_for_product(
         }
     )
 
-    return pd.concat([history_rows, forecast_rows], ignore_index=True)
+    result = pd.concat([history_rows, forecast_rows], ignore_index=True)
+    result["total_quantity_sold"] = result["y"]
+    result["lead_time_demand"] = lead_demand
+    stock = float(inventory_row["current_stock_level"])
+    rop = inventory_metrics["reorder_point"]
+    result["Inventory_Status"] = "Critical" if stock < rop else ("Warning" if stock < 1.5 * rop else "Healthy")
+    for key, value in evaluation.items():
+        result[key] = value
+    return result
 
 
 def write_forecast_to_db(connection: sqlite3.Connection, df: pd.DataFrame) -> None:
@@ -217,19 +249,10 @@ def main() -> None:
         raise FileNotFoundError(f"Database not found at {DB_PATH}")
 
     with sqlite3.connect(DB_PATH) as conn:
-        try:
-            weekly_sales = pd.read_sql_query(
-                "SELECT * FROM df_weekly",
-                conn,
-                parse_dates=["week_start_date"],
-            )
-        except Exception:
-            weekly_sales = pd.read_sql_query(
-                WEEKLY_AGG_SQL,
-                conn,
-                parse_dates=["week_start"],
-            )
+        weekly_sales = pd.read_sql_query(WEEKLY_AGG_SQL, conn)
         inventory = load_inventory_status(conn)
+        products = pd.read_sql_query("SELECT * FROM products", conn)
+        bounds = conn.execute("SELECT MIN(date), MAX(date) FROM sales_transactions").fetchone()
 
     weekly_sales = normalize_weekly_columns(weekly_sales)
     required_columns = {
@@ -245,6 +268,19 @@ def main() -> None:
     if missing_columns:
         raise ValueError(f"Missing required weekly sales columns: {missing_columns}")
 
+    # Exclude incomplete boundary weeks; fill missing complete weeks with zero observed sales.
+    start = pd.Timestamp(bounds[0])
+    end = pd.Timestamp(bounds[1])
+    first = start + pd.Timedelta(days=(-start.weekday()) % 7)
+    last = end - pd.Timedelta(days=(end.weekday() - 6) % 7 + 6)
+    weeks = pd.date_range(first, last, freq="W-MON")
+    if len(weeks) < MIN_HISTORY_WEEKS:
+        raise ValueError("Insufficient complete weekly history")
+    idx = pd.MultiIndex.from_product([inventory["product_id"], weeks], names=["product_id", "ds"])
+    weekly_sales = weekly_sales.set_index(["product_id", "ds"]).reindex(idx).reset_index()
+    for col in ["y", "total_revenue", "total_profit"]:
+        weekly_sales[col] = weekly_sales[col].fillna(0)
+    weekly_sales["rolling_4wk_avg"] = weekly_sales.groupby("product_id")["y"].transform(lambda x: x.rolling(4, min_periods=1).mean())
     selected_products = select_products(weekly_sales, TOP_N_PRODUCTS)
     logger.info("Selected %d products for forecasting", len(selected_products))
 
@@ -272,16 +308,27 @@ def main() -> None:
         except Exception as exc:
             logger.exception("Skipping product_id %s due to error: %s", product_id, exc)
 
+    if len(consolidated) != len(selected_products):
+        raise RuntimeError("One or more products failed; refusing to publish incomplete output")
     if not consolidated:
         raise RuntimeError("No forecasts were generated")
 
     forecast_df = pd.concat(consolidated, ignore_index=True)
     forecast_df = forecast_df.sort_values(["product_id", "ds"]) 
 
+    forecast_df = forecast_df.merge(products[["product_id", "product_name", "category"]], on="product_id", how="left", validate="many_to_one")
+    # Validate future dates before publishing.
+    future = forecast_df[forecast_df["is_forecast"]]
+    assert future.groupby("product_id").size().eq(FORECAST_WEEKS).all()
+    assert future["ds"].min() > forecast_df.loc[~forecast_df["is_forecast"], "ds"].max()
     # Write results back to SQLite
     with sqlite3.connect(DB_PATH) as conn:
         write_forecast_to_db(conn, forecast_df)
 
+    forecast_df.to_csv(DB_PATH.parent / "predicted_inventory_forecast.csv", index=False)
+    forecast_df.to_csv(DB_PATH.parent / "final_dashboard_data.csv", index=False)
+    report = forecast_df.drop_duplicates("product_id")[["product_id", "mae", "mape", "rmse", "wape", "baseline_mae", "test_absolute_error", "test_actual_volume", "test_count"]]
+    report.to_csv(DB_PATH.parent / "model_evaluation.csv", index=False)
     logger.info("Forecasting completed successfully")
     
 
