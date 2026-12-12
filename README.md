@@ -319,6 +319,38 @@ Run `python -m pytest -v` for six regression tests. GitHub Actions is configured
 
 The preceding Prophet-only local run reported 120 products, 1,440 future records, 20,160 combined records, MAE 19.65, WAPE 116.93%, baseline MAE 22.95 and 3 passing tests. These are user-reported local validation results before the multi-model upgrade; they do not describe the newly upgraded model. Regenerate outputs, inspect final holdout metrics and refresh Tableau before publishing new results.
 
+### Latest multi-model local validation (reported by project owner)
+
+| Metric | Result |
+|---|---:|
+| Products forecasted | 120 |
+| Combined product-week records | 20,160 |
+| Future product-week records | 1,440 |
+| Forecast horizon | 12 weeks (2026-01-05 to 2026-03-23, week starts) |
+| Forecast demand | 18,399.01 units |
+| Synthetic revenue | 98,828,848.93 |
+| Synthetic gross profit | 41,603,395.30 |
+| Inventory status | 119 Healthy, 1 Critical |
+| Mean MAE | 16.51 |
+| Moving-average baseline MAE | 22.95 |
+| Relative MAE improvement | 28.04% |
+| Mean MAPE | 167.31% |
+| Mean RMSE | 33.22 |
+| Overall WAPE | 98.25% |
+| Products strictly beating baseline | 51 of 120 |
+
+Selected models: Robust Prophet 39, Moving Average 37, Exponential Smoothing 31, Prophet 9, Seasonal Naive 4.
+
+| Simulated holdout inventory metric | Baseline | Selected models |
+|---|---:|---:|
+| Lost units | 8,236.65 | 7,994.44 |
+| Served units | 15,967.35 | 16,209.56 |
+| Fill rate | 65.97% | 66.97% |
+| Average ending stock per product | 129.55 | 116.18 |
+| Ordered units | 16,140.81 | 14,030.92 |
+
+Local checks reported zero duplicate product-week rows, zero negative forecasts and exactly 12 future weeks per product. The reported 28.04% MAE reduction is relative to the baseline, not forecast accuracy. Absolute errors remain high, and the simulated inventory policy is not validated against real operations. Although model selection within this run uses a separate validation period, the same final holdout was previously inspected during project development; a new unseen dataset or prospective test is necessary for a truly independent final assessment. These metrics come from the owner's local run; refreshed CSVs, Tableau workbook, screenshot and latest local test output are not yet verified in the repository.
+
 ## Skills Demonstrated
 
 - Data Engineering
