@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from prophet import Prophet
+from model_selection import predict, select_and_evaluate, simulate_policy
 from sklearn.metrics import mean_absolute_error
 
 
@@ -153,24 +154,20 @@ def build_forecast_for_product(
     train_df = product_df.iloc[:-test_weeks].copy()
     test_df = product_df.iloc[-test_weeks:].copy()
 
-    model = create_prophet_model()
-    model.fit(train_df[["ds", "y"]])
-
-    test_future = test_df[["ds"]].copy()
-    test_pred = model.predict(test_future)
-    test_merged = test_df.merge(
-        test_pred[["ds", "yhat"]], on="ds", how="left"
-    )
-    mae, mape = compute_metrics(test_merged["y"], test_merged["yhat"].clip(lower=0))
-
-    model = create_prophet_model()
-    model.fit(product_df[["ds", "y"]])
-    full_future = model.make_future_dataframe(periods=forecast_weeks + 1, freq="W-MON")
-    forecast = model.predict(full_future)
-    cutoff = pd.Timestamp(product_df.attrs.get("observation_end", product_df["ds"].max() + pd.Timedelta(days=6)))
-    forecast = forecast.loc[forecast["ds"] > cutoff, ["ds", "yhat"]].head(forecast_weeks).copy()
-    forecast["Forecasted_Demand"] = forecast["yhat"].clip(lower=0).round(2)
-
+    selected, scores, test_predictions, baseline = select_and_evaluate(product_df, test_weeks, create_prophet_model)
+    actual_series = test_df["y"].reset_index(drop=True)
+    mae, mape = compute_metrics(actual_series, pd.Series(test_predictions))
+    cutoff = product_df.attrs.get("observation_end")
+    if cutoff is None:
+        cutoff = pd.Timestamp(product_df["ds"].max()) + pd.DateOffset(days=6)
+    cutoff = pd.Timestamp(cutoff)
+    all_dates = pd.date_range(pd.Timestamp(product_df["ds"].max()) + pd.DateOffset(weeks=1),
+                              periods=forecast_weeks + 1, freq="W-MON")
+    # Predict from the last complete week, including any skipped partial week.
+    all_predictions = predict(product_df, all_dates, selected, create_prophet_model)
+    forecast = pd.DataFrame({"ds": all_dates, "Forecasted_Demand": all_predictions})
+    forecast = forecast.loc[forecast["ds"] > cutoff].head(forecast_weeks).copy()
+    forecast["Forecasted_Demand"] = forecast["Forecasted_Demand"].round(2)
     inventory_metrics = compute_inventory_metrics(product_df["y"], inventory_row["lead_time_days"])
     lead = int(inventory_row["lead_time_days"])
     remaining = lead
@@ -184,9 +181,8 @@ def build_forecast_for_product(
     if remaining:
         raise ValueError("Lead time exceeds forecast horizon")
     inventory_metrics["reorder_point"] = lead_demand + inventory_metrics["safety_stock"]
-    baseline = np.full(len(test_df), train_df["y"].tail(4).mean())
-    actual = test_merged["y"].to_numpy()
-    pred = test_merged["yhat"].clip(lower=0).to_numpy()
+    actual = actual_series.to_numpy()
+    pred = test_predictions
     absolute = np.abs(actual - pred)
     denom = np.abs(actual).sum()
     evaluation = {"rmse": float(np.sqrt(np.mean((actual-pred)**2))),
@@ -196,6 +192,16 @@ def build_forecast_for_product(
                   "test_actual_volume": float(denom),
                   "test_count": len(actual)}
 
+    evaluation["selected_model"] = selected
+    for name, score in scores.items():
+        evaluation["validation_mae_" + name] = score
+    # Compare policies on the untouched test using identical initial stock and buffer.
+    test_buffer = compute_inventory_metrics(train_df["y"], lead)["safety_stock"]
+    initial = float(train_df["y"].mean() * max(1, math.ceil(lead / 7)) + test_buffer)
+    for prefix, predictions in [("selected", pred), ("baseline", baseline)]:
+        for key, value in simulate_policy(actual, predictions, lead, initial, test_buffer).items():
+            evaluation["sim_" + prefix + "_" + key] = value
+    evaluation["bulk_like_weeks"] = int((product_df["y"] > 100).sum())
     history_rows = product_df.copy()
     history_rows["Forecasted_Demand"] = np.nan
     history_rows["lead_time_days"] = inventory_row["lead_time_days"]
@@ -332,7 +338,10 @@ def main() -> None:
 
     forecast_df.to_csv(DB_PATH.parent / "predicted_inventory_forecast.csv", index=False)
     forecast_df.to_csv(DB_PATH.parent / "final_dashboard_data.csv", index=False)
-    report = forecast_df.drop_duplicates("product_id")[["product_id", "mae", "mape", "rmse", "wape", "baseline_mae", "test_absolute_error", "test_actual_volume", "test_count"]]
+    report_cols = ["product_id", "mae", "mape", "rmse", "wape", "baseline_mae", "test_absolute_error", "test_actual_volume", "test_count", "selected_model", "bulk_like_weeks"]
+    report_cols += [c for c in forecast_df if c.startswith(("validation_mae_", "sim_"))]
+    report = forecast_df.drop_duplicates("product_id")[report_cols]
+    report[["product_id"] + [c for c in report if c.startswith("sim_")]].to_csv(DB_PATH.parent / "inventory_simulation.csv", index=False)
     report.to_csv(DB_PATH.parent / "model_evaluation.csv", index=False)
     logger.info("Forecasting completed successfully")
     
