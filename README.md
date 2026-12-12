@@ -32,7 +32,7 @@ This project addresses those risks by forecasting future product demand and tran
 - Generate a realistic multi-year e-commerce dataset.
 - Store transactional and inventory data in a relational SQLite database.
 - Aggregate product sales into weekly demand series using SQL.
-- Forecast demand for the next 12 weeks using Facebook Prophet.
+- Forecast demand for the next 12 weeks using validation-selected models.
 - Calculate inventory planning metrics including safety stock and reorder point.
 - Classify products as Healthy, Warning, or Critical.
 - Build an executive Tableau dashboard for retail and supply-chain decision support.
@@ -70,10 +70,10 @@ Tableau Executive Dashboard
 | Data Processing | Pandas, NumPy |
 | Database | SQLite |
 | Querying | SQL |
-| Forecasting | Facebook Prophet |
-| Model Evaluation | Scikit-learn MAE |
+| Forecasting | Prophet, Robust Prophet, Moving Average, Seasonal Naive, Exponential Smoothing |
+| Model Evaluation | Scikit-learn, MAE, MAPE, RMSE, WAPE |
 | Visualization | Tableau |
-| Version Control | Git and GitHub |
+| Version Control and CI | Git, GitHub, GitHub Actions, pytest |
 
 ---
 
@@ -82,8 +82,8 @@ Tableau Executive Dashboard
 ```text
 Data/                 SQLite database and generated CSV exports
 Scripts/              Data generator and forecasting engine
-Dashboard/            Tableau workbook
-Images/               Dashboard screenshot (previous run)
+Dashboard/            Packaged Tableau workbook (.twbx) and legacy .twb
+Images/               Final dashboard screenshot
 tests/                Regression tests
 run_pipeline.py       End-to-end pipeline runner
 requirements.txt      Python dependencies
@@ -143,7 +143,7 @@ For every product, the forecasting pipeline:
 
 1. Sorts historical weekly demand.
 2. Creates training and testing periods.
-3. Trains a Facebook Prophet model.
+3. Compares five candidates on the validation period and selects the lowest-MAE model.
 4. Produces a 12-week forward forecast.
 5. Calculates MAE, MAPE, RMSE and WAPE on a 12-week holdout, compares against a four-week historical mean baseline, then refits on all complete historical weeks.
 6. Saves results to the SQLite forecast output table.
@@ -174,7 +174,9 @@ The Tableau dashboard is designed for retail managers, demand planners, and supp
 
 ### Dashboard Preview
 
-<img width="1920" height="1200" alt="E-Commerce Demand Forecasting Dashboard" src="https://github.com/user-attachments/assets/db57d8fd-1d53-4760-96fa-4526656ecf78" />
+![Final Tableau dashboard](Images/Dashboard.png)
+
+[Download the packaged Tableau workbook](Dashboard/E-Commerce%20Demand%20Forecasting.twbx) (recommended; the legacy `.twb` is retained as source history and may not open in Tableau Public).
 
 ### Executive KPI Layer
 
@@ -265,12 +267,6 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-If `requirements.txt` has not yet been created, install the required packages with:
-
-```bash
-pip install pandas numpy prophet scikit-learn
-```
-
 ### 4. Run the complete pipeline
 
 From the repository root:
@@ -286,8 +282,9 @@ The runner regenerates the seeded synthetic database, computes weekly sales, tra
 - `Data/predicted_inventory_forecast.csv`
 - `Data/final_dashboard_data.csv`
 - `Data/model_evaluation.csv`
+- `Data/inventory_simulation.csv`
 
-Open `Dashboard/E-Commerce Demand Forecasting.twb` in Tableau and reconnect its data source to the regenerated `Data/final_dashboard_data.csv`. Verify forecast dates, KPI aggregation and inventory risk counts before updating the screenshot. Inventory measures repeat across product-week rows: use one value per product, not a sum across weeks.
+Open the packaged `Dashboard/E-Commerce Demand Forecasting.twbx` in Tableau. To incorporate newly regenerated data, reconnect to `Data/final_dashboard_data.csv`, refresh the extract and save a new package. Verify forecast dates, KPI aggregation and inventory risk counts before updating the screenshot. Inventory measures repeat across product-week rows: use one value per product, not a sum across weeks.
 
 ### Methodology and limitations
 
@@ -303,7 +300,7 @@ Open `Dashboard/E-Commerce Demand Forecasting.twb` in Tableau and reconnect its 
 
 Five candidates are compared per product: four-week moving average, seasonal naive (52 weeks), simple exponential smoothing (alpha 0.2), Prophet, and robust Prophet (training-only 95th percentile upper cap). The original synthetic data and raw evaluation targets are unchanged.
 
-The last 24 complete weeks are divided into a 12-week validation period and an untouched 12-week final test. Candidate selection minimizes validation MAE. The selected model and moving-average baseline are refitted on all pre-test history and scored on the final test; the selected model is subsequently refitted on full history for operational forecasts. Selection does not guarantee better test performance.
+The last 24 complete weeks are divided into a 12-week validation period and a separate 12-week test within each run. Candidate selection minimizes validation MAE. The selected model and moving-average baseline are refitted on all pre-test history and scored on the final test; the selected model is subsequently refitted on full history for operational forecasts. Selection does not guarantee better test performance.
 
 The model evaluation export includes selected_model, validation MAE for each candidate, and bulk_like_weeks (weeks with observed sales above 100 units, an illustrative diagnostic, not confirmed anomalies). Robust Prophet caps the training series only; other candidates retain raw data. The dashboard CSV preserves previous column names and adds model information.
 
@@ -349,7 +346,7 @@ Selected models: Robust Prophet 39, Moving Average 37, Exponential Smoothing 31,
 | Average ending stock per product | 129.55 | 116.18 |
 | Ordered units | 16,140.81 | 14,030.92 |
 
-Local checks reported zero duplicate product-week rows, zero negative forecasts and exactly 12 future weeks per product. The reported 28.04% MAE reduction is relative to the baseline, not forecast accuracy. Absolute errors remain high, and the simulated inventory policy is not validated against real operations. Although model selection within this run uses a separate validation period, the same final holdout was previously inspected during project development; a new unseen dataset or prospective test is necessary for a truly independent final assessment. These metrics come from the owner's local run; refreshed CSVs, Tableau workbook, screenshot and latest local test output are not yet verified in the repository.
+Local checks reported zero duplicate product-week rows, zero negative forecasts and exactly 12 future weeks per product. The reported 28.04% MAE reduction is relative to the baseline, not forecast accuracy. Absolute errors remain high, and the simulated inventory policy is not validated against real operations. Although model selection within this run uses a separate validation period, the same final holdout was previously inspected during project development; a new unseen dataset or prospective test is necessary for a truly independent final assessment. These metrics come from the owner's local run. The regenerated CSVs, packaged workbook and updated screenshot were published in commit `662a103`; the dashboard KPI values were checked against the local results during development. The package has not been independently reopened by this review, and the latest local test output has not been supplied. The earlier multi-model GitHub Actions run completed successfully.
 
 ## Skills Demonstrated
 
