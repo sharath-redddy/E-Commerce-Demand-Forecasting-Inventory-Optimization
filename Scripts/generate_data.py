@@ -1,7 +1,7 @@
 import sqlite3
 import pandas as pd
 import numpy as np
-from datetime import datetime
+from pathlib import Path
 
 # ==========================================================
 # Advanced E-Commerce Database Generator
@@ -11,7 +11,8 @@ from datetime import datetime
 
 np.random.seed(42)
 
-DB_NAME = "ecommerce_data.db"
+DB_NAME = Path(__file__).resolve().parents[1] / "Data" / "ecommerce_data.db"
+DB_NAME.parent.mkdir(parents=True, exist_ok=True)
 
 # ==========================================================
 # CONFIGURATION
