@@ -293,11 +293,31 @@ Open `Dashboard/E-Commerce Demand Forecasting.twb` in Tableau and reconnect its 
 
 - Weekly buckets begin Monday. Partial boundary weeks are excluded from model training; missing complete weeks are represented as zero observed sales. Zero sales during stockouts do not necessarily mean zero true demand.
 - Prophet uses yearly seasonality; weekly seasonality is not identifiable from one observation per week. The final forecast starts after the raw observation cutoff.
-- Holdout evaluation uses the last 12 complete historical weeks. Baseline predictions are the mean of the preceding four training weeks. MAPE excludes zero actuals; WAPE is undefined if total actual demand is zero.
+- Holdout evaluation uses the last 12 complete historical weeks, with the preceding 12 weeks reserved for model selection. Baseline predictions are the mean of the preceding four training weeks. MAPE excludes zero actuals; WAPE is undefined if total actual demand is zero.
 - Safety stock uses historical weekly variability converted to an approximate daily standard deviation under independent daily demand and fixed lead time assumptions. Reorder point uses prorated future weekly demand over supplier lead time plus safety stock. The first forecast week begins on the next Monday; this planning approximation omits any intervening partial week.
 - Warning threshold is a configurable business convention (1.5 times reorder point), not a statistically validated threshold.
-- Bulk orders remain in the source and model; robust outlier treatment and stockout-censored demand modelling require further investigation. Promotion flags are not model regressors; the source has no actual discount amount.
+- Bulk orders remain in the source and evaluation targets; robust Prophet is a training-only capped candidate. Stockout-censored demand modelling requires further investigation. Promotion flags are not model regressors; the source has no actual discount amount.
 - No real-world stockout reduction or cost savings have been demonstrated. This is a synthetic decision-support prototype, not a production replenishment system.
+
+## Multi-model forecasting upgrade
+
+Five candidates are compared per product: four-week moving average, seasonal naive (52 weeks), simple exponential smoothing (alpha 0.2), Prophet, and robust Prophet (training-only 95th percentile upper cap). The original synthetic data and raw evaluation targets are unchanged.
+
+The last 24 complete weeks are divided into a 12-week validation period and an untouched 12-week final test. Candidate selection minimizes validation MAE. The selected model and moving-average baseline are refitted on all pre-test history and scored on the final test; the selected model is subsequently refitted on full history for operational forecasts. Selection does not guarantee better test performance.
+
+The model evaluation export includes selected_model, validation MAE for each candidate, and bulk_like_weeks (weeks with observed sales above 100 units, an illustrative diagnostic, not confirmed anomalies). Robust Prophet caps the training series only; other candidates retain raw data. The dashboard CSV preserves previous column names and adds model information.
+
+### Inventory simulation
+
+Data/inventory_simulation.csv compares the selected model and moving-average baseline on the same final test demand with identical starting stock and safety stock derived from pre-test data. Weekly review, rounded-up weekly fixed lead times, lost sales, fractional order quantities and no initial pipeline orders are assumed. A forecast-based order-up-to target covers lead time plus one review week, truncated at the end of the simulation. Results are illustrative, not a calibrated inventory cost optimization or proof of real-world savings.
+
+### Automated checks
+
+Run `python -m pytest -v` for six regression tests. GitHub Actions is configured to run tests on pushes and pull requests. A workflow configuration is not evidence of a successful run.
+
+### Results status
+
+The preceding Prophet-only local run reported 120 products, 1,440 future records, 20,160 combined records, MAE 19.65, WAPE 116.93%, baseline MAE 22.95 and 3 passing tests. These are user-reported local validation results before the multi-model upgrade; they do not describe the newly upgraded model. Regenerate outputs, inspect final holdout metrics and refresh Tableau before publishing new results.
 
 ## Skills Demonstrated
 
@@ -319,7 +339,7 @@ Open `Dashboard/E-Commerce Demand Forecasting.twb` in Tableau and reconnect its 
 
 ## Future Enhancements
 
-- Compare Prophet with XGBoost, LightGBM, or ARIMA forecasting models.
+- Extend the existing five-model benchmark with XGBoost, LightGBM or ARIMA.
 - Add model monitoring and automated retraining.
 - Add supplier-level lead-time analysis.
 - Integrate a cloud data warehouse such as BigQuery.
