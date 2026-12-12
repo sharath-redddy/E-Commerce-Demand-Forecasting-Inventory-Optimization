@@ -2,3 +2,14 @@ __pycache__/
 *.pyc
 .ipynb_checkpoints/
 .DS_Store
+
+# Tableau temporary files
+*.twbr
+*.twb~
+*.hyper.tmp
+
+# Python temporary files
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
